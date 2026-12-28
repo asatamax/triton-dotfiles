@@ -6,6 +6,11 @@ import os
 from pathlib import Path
 from colorama import Fore, Style
 from ...managers.editor_manager import EditorManager
+from ...managers.restore_preview import (
+    RestorePreview,
+    build_restore_preview,
+    exact_backup_path,
+)
 from ...utils import make_private_dirs
 from ...managers.file_comparison_manager import (
     FileComparisonManager,
@@ -506,13 +511,21 @@ class TUIFileAdapter:
         except Exception as e:
             return [f"Error getting preview: {str(e)}"]
 
+    def preview_restore(self, machine_id: str, files: list[dict]) -> RestorePreview:
+        """Preview the same machine-relative paths used by restore."""
+        return build_restore_preview(self.file_manager, machine_id, files)
+
+    def _restore_selected(self, machine_id: str, files: list[dict]) -> dict:
+        names = [
+            exact_backup_path(self.file_manager, machine_id, item) for item in files
+        ]
+        return self.file_manager.restore_specific_files(machine_id, names, exact=True)
+
     def restore_file(self, machine_id, file_info):
         """単一ファイルを復元"""
         try:
             # 既存のrestore機能を使用
-            result = self.file_manager.restore_specific_files(
-                machine_id, [file_info["name"]]
-            )
+            result = self._restore_selected(machine_id, [file_info])
 
             # 結果の解析
             restored_count = len(result.get("restored", []))
@@ -548,11 +561,7 @@ class TUIFileAdapter:
     def restore_files(self, machine_id, file_infos):
         """複数ファイルを復元"""
         try:
-            # ファイル名のリストを作成
-            file_names = [file_info["name"] for file_info in file_infos]
-
-            # 既存のrestore機能を使用
-            result = self.file_manager.restore_specific_files(machine_id, file_names)
+            result = self._restore_selected(machine_id, file_infos)
 
             # 結果をサマリー
             restored_count = len(result.get("restored", []))

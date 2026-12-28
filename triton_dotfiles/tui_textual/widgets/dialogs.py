@@ -750,7 +750,7 @@ class OperationReportDialog(BaseDialog):
             if i == 0 and self.focus_action:
                 hints.append(f"Enter: {label}")
             else:
-                hints.append(f"{key[0].upper()}: {label}")
+                hints.append(f"{key[0]}: {label}")
         hints.append("Esc: Close")
         return "   ·   ".join(hints)
 

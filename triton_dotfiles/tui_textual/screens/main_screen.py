@@ -168,7 +168,7 @@ class MainScreen(Static):
             self.content_viewer.clear_content()
             self._update_status_bar(None)
 
-    def _load_files_for_current_machine(self):
+    def _load_files_for_current_machine(self, *, focus_name: str | None = None) -> None:
         """現在のマシンのファイル一覧を読み込み"""
         if not self.current_machine:
             return
@@ -180,7 +180,7 @@ class MainScreen(Static):
         files = self.file_adapter.get_files_for_machine(self.current_machine["id"])
 
         # ファイル一覧ウィジェットに読み込み
-        self.file_list.load_files(self.current_machine["name"], files)
+        self.file_list.load_files(self.current_machine["name"], files, focus_name=focus_name)
 
         # ウェルカムメッセージを表示
         if files:
@@ -240,6 +240,11 @@ class MainScreen(Static):
 
     def on_file_selected(self, message: FileSelected) -> None:
         """ファイル選択時の処理"""
+        if not message.file_info:
+            if self.file_list.files or self.content_viewer.current_file:
+                self.content_viewer.clear_content()
+            self._update_status_bar(None)
+            return
         if self.current_machine:
             self.content_viewer.update_content(
                 message.file_info, self.current_machine["id"]
@@ -322,12 +327,14 @@ class MainScreen(Static):
             self._handle_machine_selection,
         )
 
-    async def _handle_machine_selection(self, selected_machine: dict) -> None:
+    async def _handle_machine_selection(
+        self, selected_machine: dict, *, focus_name: str | None = None
+    ) -> None:
         """マシン選択ダイアログからのcallback処理"""
         if not selected_machine:
             return
 
-        if selected_machine != self.current_machine:
+        if selected_machine != self.current_machine or focus_name is not None:
             # マシンを変更
             self.current_machine = selected_machine
             self.current_machine_index = next(
@@ -338,73 +345,69 @@ class MainScreen(Static):
                 ),
                 0,
             )
-            self._load_files_for_current_machine()
+            self._load_files_for_current_machine(focus_name=focus_name)
             self.call_after_refresh(self._sync_content_viewer_to_selection)
 
-    async def restore_files(self):
-        """ファイル復元を実行"""
-        if not hasattr(self, "current_machine") or not self.current_machine:
-            await self.app.push_screen(
-                MessageDialog("Error", "No machine selected", "error")
-            )
+    async def restore_files(self) -> None:
+        """Preview the selected repository entries before restoring any file."""
+        if not self.current_machine:
+            self.app.notify("No machine selected", severity="warning")
+            return
+        files = self.file_list.get_selected_files()
+        current = self.file_list.get_current_file()
+        if not files and current:
+            files = [current]
+        if not files:
+            self.app.notify("No file selected", severity="warning")
             return
 
-        # 選択されたファイルを取得
-        selected_files = self.file_list.get_selected_files()
-        current_file = self.file_list.get_current_file()
-
-        if selected_files:
-            # 複数ファイル復元
-            file_count = len(selected_files)
-            if file_count == 1:
-                title = "Restore Confirmation"
-                message = f"Restore '{selected_files[0]['name']}'"
-            else:
-                title = "Restore Confirmation"
-                message = f"Restore {file_count} selected files"
-
-            submessage = "Local files will be overwritten. Continue?"
-
-            # callbackパターンでダイアログを表示
-            # ローカル上書き操作: 対象一覧を明示し、デフォルトはNo（destructive）
-            self._pending_restore_files = selected_files
-            self.app.push_screen(
-                ConfirmationDialog(
-                    title,
-                    message,
-                    submessage,
-                    file_list=(
-                        [f["name"] for f in selected_files] if file_count > 1 else None
-                    ),
-                    destructive=True,
-                ),
-                self._handle_restore_confirmation,
+        machine = self.current_machine["id"]
+        progress = ProgressDialog("Restore preview", "Comparing selected files...")
+        self.app.push_screen(progress)
+        try:
+            plan = await asyncio.to_thread(
+                self.file_adapter.preview_restore, machine, files
             )
-
-        elif current_file:
-            # 単一ファイル復元
-            title = "Restore Confirmation"
-            message = f"Restore '{current_file['name']}'"
-            submessage = "Local file will be overwritten. Continue?"
-
-            # callbackパターンでダイアログを表示
-            self._pending_restore_files = [current_file]
-            self.app.push_screen(
-                ConfirmationDialog(title, message, submessage, destructive=True),
-                self._handle_restore_confirmation,
-            )
-        else:
-            await self.app.push_screen(
-                MessageDialog("Error", "No file selected", "error")
-            )
-
-    async def _handle_restore_confirmation(self, confirmed: bool) -> None:
-        """復元確認ダイアログからのcallback処理"""
-        if not confirmed:
+        except (OSError, ValueError) as exc:
+            self.app.notify(str(exc), severity="error")
             return
+        finally:
+            progress.dismiss()
 
-        files = self._pending_restore_files
-        await self._perform_restore(files)
+        pending = plan.create + plan.overwrite
+        rows = plan.changes + [("!", line, "red") for line in plan.unavailable]
+        counts = [
+            ("Create", len(plan.create), "green"),
+            ("Overwrite", len(plan.overwrite), "yellow"),
+            ("Identical", len(plan.identical), "white"),
+        ]
+        if plan.unavailable:
+            counts.append(("Skipped", len(plan.unavailable), "red"))
+
+        async def confirm(choice: str) -> None:
+            if choice == "restore" and pending:
+                if not self.current_machine or self.current_machine["id"] != machine:
+                    self.app.notify(
+                        "Machine changed. Preview again.", severity="warning"
+                    )
+                    return
+                await self._perform_restore(pending)
+
+        self.app.push_screen(
+            OperationReportDialog(
+                title="Restore preview",
+                status="warning" if pending or plan.unavailable else "success",
+                machine_label=f"{machine} → local",
+                counts=counts,
+                changes=rows,
+                collapsed_sections=[("Identical", plan.identical)]
+                if plan.identical
+                else [],
+                actions=[("Restore changes", "restore")] if pending else [],
+                focus_action=False,
+            ),
+            confirm,
+        )
 
     async def export_files(self):
         """ファイルエクスポートを実行"""
@@ -923,34 +926,9 @@ class MainScreen(Static):
         except Exception as e:
             self.app.notify(f"Error: {str(e)}", severity="error")
 
-    async def backup_current_machine(self):
-        """現在のマシンのファイルをバックアップ"""
-        try:
-            # 確認ダイアログを表示
-            machine_name = self.file_adapter.config_manager.get_machine_name()
-            title = "Backup Confirmation"
-            message = "Backup current machine settings"
-            submessage = f"Machine: {machine_name}\nThis will backup your current dotfiles to the repository."
-
-            # 3択ダイアログを使用（Yes/No/Dry Run）
-            self.app.push_screen(
-                ThreeChoiceDialog(title, message, submessage),
-                self._handle_backup_choice,
-            )
-
-        except Exception as e:
-            # 予期しないエラー
-            await self.app.push_screen(
-                MessageDialog("Error", f"Unexpected error: {str(e)}", "error")
-            )
-
-    async def _handle_backup_choice(self, choice: str) -> None:
-        """バックアップ選択ダイアログからのcallback処理"""
-        if choice == "yes":
-            await self._perform_backup(dry_run=False)
-        elif choice == "dry":
-            await self._perform_backup(dry_run=True)
-        # choice == "no" の場合は何もしない
+    async def backup_current_machine(self) -> None:
+        """Preview all configured targets for the local machine before backup."""
+        await self._perform_backup(dry_run=True)
 
     async def _handle_commit_continuation_choice(self, choice: str) -> None:
         """リポジトリ書き換え操作の成功ダイアログからのcallback処理
@@ -969,9 +947,12 @@ class MainScreen(Static):
     async def _perform_backup(self, dry_run: bool = False):
         """実際のバックアップを実行"""
         # プログレスダイアログを表示
-        operation = "Dry Run Backup" if dry_run else "Backup"
+        operation = "Backup preview" if dry_run else "Backup"
         progress_dialog = ProgressDialog(
-            operation, "Backing up current machine files..."
+            operation,
+            "Checking configured targets..."
+            if dry_run
+            else "Backing up current machine files...",
         )
         self.app.push_screen(progress_dialog)
 
@@ -1030,8 +1011,9 @@ class MainScreen(Static):
         """
         raw = result.get("result", {})
         copied = raw.get("copied", [])
-        added = set(raw.get("added", []))
-        unchanged = raw.get("unchanged", [])
+        added = raw.get("created_paths", [])
+        updated = raw.get("updated_paths", [])
+        unchanged = raw.get("unchanged_paths", [])
         protected = raw.get("skipped", [])
         errors = raw.get("errors", [])
         cleaned = raw.get("cleaned", [])
@@ -1040,18 +1022,17 @@ class MainScreen(Static):
         machine_name = self.file_adapter.get_current_machine_name() or "local"
 
         counts = [
-            ("Copied", len(copied), "green"),
-            ("Unchanged", len(unchanged), "white"),
+            ("Create" if dry_run else "Created", len(added), "green"),
+            ("Overwrite" if dry_run else "Updated", len(updated), "yellow"),
+            ("Identical", len(unchanged), "white"),
         ]
         if cleaned:
-            counts.append(("Cleaned", len(cleaned), "yellow"))
+            counts.append(("Remove" if dry_run else "Cleaned", len(cleaned), "yellow"))
         if errors:
             counts.append(("Errors", len(errors), "red"))
 
-        changes = [
-            ("+", path, "green") if path in added else ("M", path, "yellow")
-            for path in copied
-        ]
+        changes = [("+", path, "green") for path in added]
+        changes += [("M", path, "yellow") for path in updated]
         changes += [("-", path, "red") for path in cleaned]
         changes += [("✗", error, "red") for error in errors]
 
@@ -1059,19 +1040,19 @@ class MainScreen(Static):
         if unchanged:
             collapsed.append(("Unchanged files", unchanged))
         if protected:
-            collapsed.append(("Protected (skipped)", protected))
+            collapsed.append(("Skipped", protected))
 
         if dry_run:
             has_pending = bool(copied or cleaned)
             return OperationReportDialog(
-                title="Backup Dry Run",
+                title="Backup preview",
                 status="warning" if has_pending else "success",
                 machine_label=f"{machine_name} → repo",
                 counts=counts,
                 changes=changes,
                 collapsed_sections=collapsed,
                 actions=[("Run Backup", "run")] if has_pending else [],
-                focus_action=True,
+                focus_action=False,
             )
 
         title = (

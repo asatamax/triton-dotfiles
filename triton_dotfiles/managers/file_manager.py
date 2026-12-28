@@ -28,6 +28,7 @@ ARCHIVE_OUTSIDE_HOME_DIR = "_root"
 # 注意: config.yml は意図的に保護対象外（ユーザーがバックアップしたい場合があるため）
 
 # 暗号化モジュール、Gitマネージャー、ファイル比較マネージャーのインポート
+from .restore_preview import restore_pair
 from ..utils import (
     ARCHIVE_TIMESTAMP_FORMAT,
     GLOB_CHARS_PATTERN,
@@ -883,6 +884,10 @@ class FileManager:
             "unchanged": [],
             "errors": [],
             "cleaned": [],
+            # Machine-relative paths distinguish equal filenames across targets.
+            "created_paths": [],
+            "updated_paths": [],
+            "unchanged_paths": [],
         }
 
         print(
@@ -1003,10 +1008,12 @@ class FileManager:
                 )
                 files_identical = comparison_result.identical
 
+                repo_path = str(dest_file.relative_to(backup_dir))
                 if files_identical:
                     if verbose:
                         print(f"Unchanged (skipped): {relative_path}")
                     results["unchanged"].append(str(relative_path))
+                    results["unchanged_paths"].append(repo_path)
                     continue
 
                 # コピー前に判定（リポジトリへの新規追加か既存更新か）
@@ -1047,6 +1054,9 @@ class FileManager:
                     results["copied"].append(str(relative_path))
                     if is_new_file:
                         results["added"].append(str(relative_path))
+                        results["created_paths"].append(repo_path)
+                    else:
+                        results["updated_paths"].append(repo_path)
 
                 except Exception as e:
                     error_msg = f"Error processing {source_file}: {e}"
@@ -1109,6 +1119,8 @@ class FileManager:
         target_machine: Optional[str] = None,
         dry_run: bool = False,
         file_patterns: Optional[List[str]] = None,
+        *,
+        exact: bool = False,
     ) -> Dict[str, List[str]]:
         """ファイルを復元
 
@@ -1118,7 +1130,10 @@ class FileManager:
             dry_run: ドライランモード
             file_patterns: 特定ファイルのみ復元する場合のパターンリスト
                           Noneの場合は全ファイルを復元
+            exact: リポジトリ内の相対パスを完全一致で復元する
         """
+        if exact and not file_patterns:
+            raise ValueError("Exact restore requires a file selection")
         backup_dir = self.get_backup_dir(machine_name)
         current_machine = target_machine or self.config_manager.get_machine_name()
 
@@ -1156,6 +1171,7 @@ class FileManager:
                 dry_run,
                 results,
                 created_dirs,
+                exact=exact,
             )
         else:
             # 全ファイル復元モード
@@ -1290,11 +1306,17 @@ class FileManager:
         dry_run: bool,
         results: Dict[str, List[str]],
         created_dirs: set[Path] | None = None,
+        *,
+        exact: bool = False,
     ) -> Optional[Path]:
         """特定ファイル復元の実装"""
         # ファイルパターンにマッチするバックアップファイルを検索
         matching_files = []
         for pattern in file_patterns:
+            if exact:
+                source, _ = restore_pair(backup_dir, pattern)
+                matching_files.append((source, source.relative_to(backup_dir)))
+                continue
             # パターンを正規化（先頭の./や/を除去）
             clean_pattern = pattern.lstrip("./")
 
@@ -1417,6 +1439,8 @@ class FileManager:
         file_patterns: List[str],
         target_machine: Optional[str] = None,
         dry_run: bool = False,
+        *,
+        exact: bool = False,
     ) -> Dict[str, List[str]]:
         """特定のファイルのみを復元（後方互換性のため維持）
 
@@ -1429,6 +1453,7 @@ class FileManager:
             target_machine=target_machine,
             dry_run=dry_run,
             file_patterns=file_patterns,
+            exact=exact,
         )
 
     def export_file(
