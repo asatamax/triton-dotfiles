@@ -123,6 +123,7 @@ config:
     - node_modules
     - __pycache__
     - .gradle
+    - worktrees
   # Additional recommendations (uncomment as needed):
   #   - target
   #   - build

@@ -260,3 +260,80 @@ class TestSkipDirs:
             assert "my_pipe" not in paths
         finally:
             Path(temp_path).unlink()
+
+
+def test_recursive_scan_limits_candidates(tmp_path: Path, monkeypatch) -> None:
+    """Fixed prefixes prune branches while bare names still match at any depth."""
+    for name in (
+        "skills/src/a",
+        "skills/src/tmp/b",
+        "skills/src/tmp/keep",
+        "skills/cache/c",
+        "jobs/log",
+        "jobs/settings.json",
+        "worktrees/settings.json",
+        "direct/file",
+    ):
+        file = tmp_path / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    patterns = [
+        "direct/file",
+        "skills/src/**/*",
+        "!skills/src/tmp/**",
+        "skills/src/tmp/k*",
+    ]
+    config = _minimal_config(
+        [{"path": str(tmp_path), "recursive": True, "files": patterns}], ["worktrees"]
+    )
+    cm, fm, temp = _create_config_and_manager(config)
+    visited = set()
+    checked = set()
+    walk = os.walk
+    is_file = Path.is_file
+
+    def record_walk(*args, **kwargs):
+        for row in walk(*args, **kwargs):
+            visited.add(Path(row[0]).relative_to(tmp_path).as_posix())
+            yield row
+
+    def record_check(path):
+        checked.add(path)
+        return is_file(path)
+
+    monkeypatch.setattr(os, "walk", record_walk)
+    monkeypatch.setattr(Path, "is_file", record_check)
+    try:
+        target = cm.config.targets[0]
+        expected = {"direct/file", "skills/src/a", "skills/src/tmp/keep"}
+        assert _collect_relative_paths(fm, target) == expected
+        assert visited == {".", "skills", "skills/src", "skills/src/tmp"}
+        target.files.append("settings.json")
+        assert _collect_relative_paths(fm, target) == expected | {"jobs/settings.json"}
+        assert tmp_path / "jobs/log" not in checked
+        target.files.append("**/log")
+        assert _collect_relative_paths(fm, target) == expected | {
+            "jobs/settings.json",
+            "jobs/log",
+        }
+    finally:
+        Path(temp).unlink()
+
+
+def test_mixed_parent_reference_matches_normalized_path(tmp_path: Path) -> None:
+    """A missing intermediate directory can prevent the direct lookup."""
+    (tmp_path / "keep.json").touch()
+    config = _minimal_config(
+        [
+            {
+                "path": str(tmp_path),
+                "recursive": True,
+                "files": ["missing/../keep.json", "skills/**/*"],
+            }
+        ]
+    )
+    cm, fm, temp = _create_config_and_manager(config)
+    try:
+        assert _collect_relative_paths(fm, cm.config.targets[0]) == {"keep.json"}
+    finally:
+        Path(temp).unlink()

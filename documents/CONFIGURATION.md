@@ -87,6 +87,18 @@ config:
 - Recursive targets with `files` filter by pattern
 - Direct paths (`files` entries containing `/` and no wildcards, such as `app/.env`) must be relative to the target `path`. Absolute entries (`/etc/hosts`, `~/...`, `C:\...`, `\\server\...`) are invalid. `..` is allowed only while the backup copy stays inside the machine's backup directory: `../keep.json` on `~/proj/sub` is valid, `../../x` on `~/proj` is not. `triton config validate` reports invalid entries as errors, `triton config target add` and `target modify` refuse them, and backup rejects any file whose destination would fall outside the machine's backup directory, including through a symlink inside the repository.
 
+### Recursive scanning and skip_dirs
+
+`config.skip_dirs` lists directory names to skip at any depth across recursive
+targets. For example, `skip_dirs: [.git, node_modules, worktrees]` skips every
+directory named `worktrees`. Explicit direct file paths bypass this list.
+
+A pattern like `skills/src/**/*` limits traversal to that branch. A bare name
+like `settings.json` can match at any depth, so it requires visiting other
+directories too. Use `./settings.json` for a file at the target root only.
+Patterns such as `**/*.json` also require a full walk outside skipped directories.
+Dry-run counts reflect the candidates inspected after pruning.
+
 ### blacklist
 
 Global exclusion patterns. Files matching blacklist are **never** collected.

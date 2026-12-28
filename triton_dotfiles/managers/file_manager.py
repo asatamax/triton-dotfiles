@@ -30,6 +30,7 @@ ARCHIVE_OUTSIDE_HOME_DIR = "_root"
 # 暗号化モジュール、Gitマネージャー、ファイル比較マネージャーのインポート
 from ..utils import (
     ARCHIVE_TIMESTAMP_FORMAT,
+    GLOB_CHARS_PATTERN,
     backup_relative_destination,
     create_unique_archive_dir,
     import_class_from_module,
@@ -575,10 +576,36 @@ class FileManager:
             raise OSError(f"Failed to archive {file_path}: {e}") from e
         return archive_file
 
+    @staticmethod
+    def _scan_limits(patterns: list[str]) -> tuple[tuple[str, ...], set[str]]:
+        """Return literal directory prefixes and names matched at any depth.
+
+        An empty prefix permits the entire tree. Exclusions cannot introduce
+        candidates, but every positive re-inclusion must be considered.
+        """
+        prefixes: set[str] = set()
+        names: set[str] = set()
+        for pattern in patterns:
+            if pattern.startswith("!"):
+                continue
+            if not GLOB_CHARS_PATTERN.search(pattern):
+                names.add(os.path.normcase(pattern))
+                continue
+            parts = []
+            for part in pattern.split("/")[:-1]:
+                if GLOB_CHARS_PATTERN.search(part):
+                    break
+                parts.append(os.path.normcase(part))
+            if not parts:
+                return ("",), set()
+            prefixes.add("/".join(parts) + "/")
+        return tuple(prefixes), names
+
     def _walk_recursive(
         self,
         root: Path,
         skip_dirs: frozenset[str],
+        patterns: list[str],
     ) -> Generator[Path, None, None]:
         """Walk directory tree, pruning skip_dirs in-place for performance.
 
@@ -590,8 +617,24 @@ class FileManager:
         (sockets, named pipes, device files) are silently skipped as they
         cannot be meaningfully backed up.
         """
+        prefixes, names = self._scan_limits(patterns)
         for dirpath, dirnames, filenames in os.walk(root, topdown=True):
             dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            if patterns and prefixes != ("",):
+                relative = Path(dirpath).relative_to(root)
+                parent = "/".join(map(os.path.normcase, relative.parts))
+                parent = parent + "/" if parent else ""
+                if not parent.startswith(prefixes):
+                    if not names:
+                        dirnames[:] = [
+                            d
+                            for d in dirnames
+                            if any(
+                                prefix.startswith(parent + os.path.normcase(d) + "/")
+                                for prefix in prefixes
+                            )
+                        ]
+                    filenames = [f for f in filenames if os.path.normcase(f) in names]
             for filename in filenames:
                 filepath = Path(dirpath) / filename
                 if filepath.is_file():
@@ -699,7 +742,11 @@ class FileManager:
         if target.recursive:
             # 再帰的にファイルを収集（skip_dirsでディレクトリ刈り込み）
             skip_dirs = frozenset(self.config_manager.config.skip_dirs)
-            candidates = self._walk_recursive(expanded_path, skip_dirs)
+            # A direct lookup through a missing directory can fail even when
+            # the normalized path matches during sequential pattern evaluation.
+            if any(".." in p.replace("\\", "/").split("/") for p in direct_paths):
+                glob_patterns = []
+            candidates = self._walk_recursive(expanded_path, skip_dirs, glob_patterns)
         else:
             # 非再帰モード: 指定されたディレクトリ直下のファイルのみ
             candidates = (p for p in expanded_path.iterdir() if p.is_file())
