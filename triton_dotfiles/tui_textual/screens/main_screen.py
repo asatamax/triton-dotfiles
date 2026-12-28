@@ -14,6 +14,7 @@ from ..adapters.file_adapter import TUIFileAdapter
 from ..widgets.file_list import FileList, FileSelected
 from ..widgets.content_viewer import ContentViewer, ViewModeChanged
 from ..widgets.status_bar import StatusBar
+from ..widgets.copy_dialog import CopyDialog
 from ..widgets.dialogs import (
     ConfirmationDialog,
     InputDialog,
@@ -310,6 +311,42 @@ class MainScreen(Static):
         except Exception:
             # エラーが発生した場合は無視
             pass
+
+    def compare_machines(self) -> None:
+        """Pick a machine by the selected file and open its local diff."""
+        current = self.file_list.get_current_file()
+        if not current or not self.current_machine:
+            self.app.notify("Select a file first", severity="warning")
+            return
+        try:
+            copies = self.file_adapter.get_machine_copies(current, self.machines)
+        except (OSError, ValueError) as exc:
+            self.app.notify(str(exc), severity="error")
+            return
+        name = current["name"]
+
+        async def select(machine_id: str | None) -> None:
+            if not machine_id:
+                return
+            machine = next((m for m in self.machines if m["id"] == machine_id), None)
+            if not machine:
+                self.app.notify(
+                    "Machine unavailable. Refresh the list.", severity="warning"
+                )
+                return
+            await self._handle_machine_selection(machine, focus_name=name)
+            self.file_list.call_after_refresh(self._open_comparison, name)
+
+        self.app.push_screen(
+            CopyDialog(name, copies, self.current_machine["id"]), select
+        )
+
+    def _open_comparison(self, name: str) -> None:
+        current = self.file_list.get_current_file()
+        if not current or current["name"] != name or not current.get("backup_path"):
+            self.app.notify("Backup unavailable. Refresh the list.", severity="warning")
+            return
+        self.set_view_mode("diff")
 
     async def show_machine_select_dialog(self):
         """マシン選択ダイアログを表示"""

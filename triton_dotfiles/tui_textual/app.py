@@ -48,6 +48,11 @@ class TritonCommandProvider(Provider):
                 "Delete orphaned and excluded files from repository (current machine only)",
             ),
             (
+                "Compare File Across Machines",
+                self.app.action_compare_machines,
+                "Choose a backup of this file to compare with local",
+            ),
+            (
                 "Select Machine",
                 self.app.action_select_machine,
                 "Select a different machine/backup",
@@ -153,6 +158,7 @@ class TritonTUIApp(App):
         Binding("ctrl+r", "refresh", "Refresh", show=False),
         # マシン選択
         Binding("m", "select_machine", "Machine"),
+        Binding("M", "compare_machines", "Compare copies", show=False),
         # ファイル操作
         Binding("F", "show_in_finder", "Finder", show=False),
         # クリップボード
@@ -297,6 +303,7 @@ class TritonTUIApp(App):
 
         section("System")
         key_line("m", "Select machine")
+        key_line("M", "Compare this file across machines")
         key_line("P", "Git pull repository")
         key_line("C", "Git commit push")
         key_line("F", "Show in Finder (macOS)")
@@ -316,6 +323,10 @@ class TritonTUIApp(App):
         help_text.append(" to operate.\n", style="dim")
 
         self.push_screen(MessageDialog("Help", help_text, "info"))
+
+    def action_compare_machines(self) -> None:
+        """Open the machine selector for the current path."""
+        self.query_one(MainScreen).compare_machines()
 
     def action_select_machine(self) -> None:
         """マシン選択ダイアログを開く"""

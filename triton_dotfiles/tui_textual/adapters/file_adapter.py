@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from colorama import Fore, Style
 from ...managers.editor_manager import EditorManager
+from ...managers.machine_copies import FileCopy, machine_copies
 from ...managers.restore_preview import (
     RestorePreview,
     build_restore_preview,
@@ -439,6 +440,15 @@ class TUIFileAdapter:
             print(f"Error collecting target file paths: {e}")
 
         return target_entries
+
+    def get_machine_copies(self, file_info: dict, machines: list[dict]) -> list[FileCopy]:
+        """Look up the selected file without loading each machine's entire list."""
+        return machine_copies(
+            file_info["name"],
+            Path(file_info["local_path"]),
+            [machine["id"] for machine in machines],
+            self.file_manager.get_backup_dir,
+        )
 
     def get_file_diff(self, machine_id, file_info):
         """ファイルの差分を取得（生成はFileComparisonManagerに委譲）"""
