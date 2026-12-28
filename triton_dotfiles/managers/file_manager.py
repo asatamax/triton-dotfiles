@@ -879,6 +879,7 @@ class FileManager:
         preview_state: PreviewState | None = None,
     ) -> Dict[str, List[str]]:
         """Back up files, optionally capturing or checking a browser preview."""
+        seen_operations: set[tuple[Path, Path, Path]] = set()
         if preview_state is not None and not dry_run:
             preview_state.verify_all()
         # Restore後の誤判定を防ぐため、比較キャッシュを毎回リセットする
@@ -997,6 +998,9 @@ class FileManager:
 
                 if preview_state is not None:
                     paths = (source_file, dest_file, stale_file)
+                    if paths in seen_operations:
+                        continue
+                    seen_operations.add(paths)
                     if dry_run:
                         preview_state.capture(*paths)
                     else:

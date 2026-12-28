@@ -139,3 +139,21 @@ def test_backup_revalidates_preview(env: dict) -> None:
     assert result["status"] == "partial"
     assert (env["backup_dir"] / "config").read_bytes() == b"local"
     assert not (env["backup_dir"] / "config2").exists()
+
+
+def test_overlapping_targets_share_one_preview_operation(env: dict) -> None:
+    """The first copy must not invalidate a duplicate of the same operation."""
+    adapter = _adapter(env)
+    targets = [
+        {"path": str(env["home"]), "files": [".app/config"]},
+        {"path": str(env["home"] / ".app"), "files": ["config"]},
+    ]
+    adapter.file_manager = make_file_manager(env, targets)
+    write_file(env["home"] / ".app/config", b"local")
+    preview = adapter.backup_files_to_repository(MACHINE, dry_run=True)
+    result = adapter.backup_files_to_repository(
+        MACHINE, preview_state=preview["preview_state"]
+    )
+    assert result["success"]
+    assert preview["result"]["created_paths"] == [".app/config"]
+    assert result["result"]["created_paths"] == [".app/config"]
