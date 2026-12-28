@@ -43,7 +43,7 @@ When viewing your own machine, files with local changes are highlighted in color
 
 1. **Launch** - `triton`
 2. **Check changes** - Colored files indicate local modifications
-3. **Backup** - `B` to save local changes to repository
+3. **Backup** - `B` to preview all configured targets, then `r` to run
 4. **Commit & Push** - `C` to commit and push to remote
 
 ```
@@ -60,7 +60,7 @@ Switch to another machine and pull files you need.
 1. **Switch machine** - `m` to select another machine
 2. **Review files** - `d` for diff view, `D` for VSCode diff
 3. **Select files** - `Space` to check files
-4. **Restore** - `R` to restore selected files to local
+4. **Restore** - `R` to preview selected files, then `r` to restore changes
 
 ```
 m (Select machine) → Review files → Space (Select) → R (Restore)
@@ -102,9 +102,30 @@ triton archive clean --keep 5    # Keep only latest 5 archives
 | `<` | Shrink expanded selection back toward the cursor file |
 | `A` | Deselect all files |
 | `m` | Switch machine |
+| `M` | Compare this path across machines |
+| `f` | Cycle the status filter |
+| `{` / `}` | Previous / next changed file in the visible list |
+| `[` / `]` | Previous / next change in the displayed Diff |
 | `/` | Search files (incremental) |
 | `?` | Show help |
 | `q` | Quit |
+
+### Reviewing changes
+
+`f` cycles through All, Modified, Local only, Backup only, Identical, Local newer,
+Backup newer and Encrypted. The filter combines with fuzzy search and `.`
+(changed files only). Turn off `.` to see identical files. Modified includes
+content differences even when the timestamps are too close to determine order.
+
+A refresh keeps the search query and follows the highlighted path. Each machine
+has its own cursor and scroll position during the session. Switching machines
+prefers the same path when visible. Reloading clears checked files.
+The last preview tab is stored in `~/.cache/triton-dotfiles/view-mode`.
+
+`M` shows the local file and each machine's stored size and modification time.
+Encrypted sizes include encryption overhead. Enter switches to the chosen machine,
+clears filters and opens the Diff for that path. Esc cancels. Missing, unsafe
+or ambiguous copies cannot be selected.
 
 ### Display Modes
 
@@ -126,12 +147,24 @@ up to 1,000 diff lines, including headers.
 
 | Key | Action |
 |-----|--------|
-| `B` | Backup selected files (local → repository) |
-| `R` | Restore selected files (repository → local) |
+| `B` | Preview all configured targets (local → repository) |
+| `R` | Preview selected files (repository → local) |
 | `x` | Export file to specified location |
 | `C` | Git commit and push |
 | `P` | Git pull |
 | `Ctrl+R` | Refresh data |
+
+### Operation previews
+
+`R` previews the checked files or the highlighted file if nothing is checked.
+The report shows additions and removals for text files and flags newer local
+files. Only exact selected backup paths marked Create or Overwrite are restored.
+Identical and unavailable files are skipped.
+
+`B` previews the local machine's full configured backup, regardless of the
+machine displayed or the checked files. The report includes stale copies to
+remove. Both previews start with Close focused. Press `r` to apply changes
+or Esc to cancel. The preview is a snapshot. Backup scans again at execution.
 
 ### VSCode Integration
 
@@ -167,7 +200,7 @@ Select mode swaps the rich preview for a read-only TextArea so the user can mous
 
 `Ctrl+P` opens the command palette with fuzzy search:
 
-- **Backup Files** - Backup selected files
+- **Backup** - Preview all configured targets
 - **Restore Files** - Restore selected files
 - **Export Files** - Export to specified location
 - **Git Pull** - Pull latest changes
@@ -277,7 +310,7 @@ Your current machine is automatically detected and highlighted. VPN connections 
 |-------|----------|
 | TUI won't start | Check terminal supports UTF-8 |
 | No machines found | Run `triton backup` first |
-| Diff not showing | Local file may not exist |
+| Diff not showing | Check for identical files, read errors or a missing decryption key |
 | Keys not working | Terminal may not support raw mode |
 | Display issues | Try wider terminal (120+ columns) |
 

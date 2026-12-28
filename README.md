@@ -84,8 +84,12 @@ triton
 |-----|--------|
 | `?` | Show all shortcuts |
 | `Space` | Select files |
-| `R` | Restore selected |
-| `B` | Backup files |
+| `R` | Preview restore of selected files |
+| `B` | Preview all configured backup targets |
+| `f` | Cycle file status filters |
+| `M` | Compare the same path across machines |
+| `{` / `}` | Previous / next changed file |
+| `[` / `]` | Previous / next diff hunk |
 | `C` | Commit & Push |
 | `d` | Show diff view |
 | `s` | Split view (local vs backup) |
