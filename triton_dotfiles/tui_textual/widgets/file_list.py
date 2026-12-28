@@ -13,6 +13,8 @@ from typing import List, Dict, Set, Optional
 import os
 import pathlib
 
+from ..file_navigation import FileState, ListPosition, changed_row, preferred_row
+
 
 def smart_shorten_path(path: str, max_width: int) -> str:
     """
@@ -260,6 +262,9 @@ class FileList(Vertical):
         Binding("/", "focus_filter", "Filter"),
         Binding("-", "toggle_dividers", "Toggle Dividers", show=False),
         Binding(".", "toggle_changed_filter", "Changed Only", show=False),
+        Binding("f", "cycle_status", "Status"),
+        Binding("{", "jump_changed(-1)", "Previous change", show=False),
+        Binding("}", "jump_changed(1)", "Next change", show=False),
         Binding("A", "deselect_all", "Deselect All", show=False),
         Binding(">", "expand_selection", "Expand Select", show=False),
         Binding("<", "shrink_selection", "Shrink Select", show=False),
@@ -346,6 +351,9 @@ class FileList(Vertical):
         self._index_by_id: Dict[int, int] = {}  # id(file_info) → files内インデックス
         self.selected_files: Set[int] = set()
         self.current_machine: str = ""
+        self.state_filter = FileState.ALL
+        self._positions: dict[str, ListPosition] = {}
+        self._list_generation = 0
         self.file_adapter = file_adapter
         self.filter_query: str = ""  # 現在のフィルタクエリ
         self.show_dividers: bool = False  # targetごとのdivider表示フラグ
@@ -372,21 +380,14 @@ class FileList(Vertical):
         encrypted_count = sum(1 for f in self.files if f.get("encrypted", False))
         selected_count = len(self.selected_files)
 
-        # フィルタ状態インジケータ
-        indicators = []
-        if self.show_dividers:
-            indicators.append("grouped")
+        indicators = [f"f: {self.state_filter.value}"]
         if self.show_changed_only:
             indicators.append("changed")
-        indicator_str = " [" + ", ".join(indicators) + "]" if indicators else ""
-
-        # フィルタ適用中はフィルタ後件数を表示
-        is_filtered = self.filter_query or self.show_changed_only
-        if is_filtered:
-            header_text = f"Files ({filtered_count}/{total_files} shown, {encrypted_count} encrypted, {selected_count} selected){indicator_str}"
-        else:
-            header_text = f"Files ({total_files} total, {encrypted_count} encrypted, {selected_count} selected){indicator_str}"
-        self.query_one("#file-list-header", Label).update(header_text)
+        if self.show_dividers:
+            indicators.append("grouped")
+        header = " · ".join(indicators)
+        counts = f"{filtered_count}/{total_files} · {selected_count} selected · {encrypted_count} encrypted"
+        self.query_one("#file-list-header", Label).update(Text(f"{header} · {counts}"))
 
     def compose(self):
         """ウィジェットの構成"""
@@ -402,17 +403,32 @@ class FileList(Vertical):
         # ListViewを直接使用（内蔵の自動スクロール機能を有効化）
         yield self.list_view
 
-    def load_files(self, machine_name: str, files: List[Dict]):
-        """ファイル一覧を読み込み"""
+    def load_files(
+        self, machine_name: str, files: list[dict], *, focus_name: str | None = None
+    ) -> None:
+        """Reload the list and follow the current path, or an explicit comparison."""
+        current = self.get_current_file()
+        if current and self.list_view.index is not None:
+            self._positions[self.current_machine] = ListPosition(
+                current["name"],
+                current.get("backup_name"),
+                self.list_view.index,
+                self.list_view.scroll_y,
+            )
+        if focus_name is not None:
+            self.state_filter = FileState.ALL
+            self.show_changed_only = False
+        if focus_name is not None or machine_name != self.current_machine:
+            self.filter_query = ""
+            with self.filter_input.prevent(Input.Changed):
+                self.filter_input.value = ""
+            self._update_filter_visibility()
         self.current_machine = machine_name
         self.files = files
         self.filtered_files = files.copy()  # 初期状態は全ファイル表示
         # files.index()のO(n²)を避けるためインデックスを事前構築
         self._index_by_id = {id(f): i for i, f in enumerate(files)}
         self.selected_files.clear()
-        self.filter_query = ""
-        self.filter_input.value = ""  # フィルタをクリア
-        self._reset_expand_sequence()
 
         # マシン名ヘッダーを更新（現在のマシンかチェック）
         is_current_machine = False
@@ -441,36 +457,29 @@ class FileList(Vertical):
         self.query_one("#machine-header", Label).update(machine_text)
 
         # フィルタを再適用（show_changed_only等の状態を維持）
-        self._apply_filter()
+        self._apply_filter(
+            focus_name=focus_name or (current["name"] if current else None),
+            saved=self._positions.get(machine_name),
+        )
 
     def on_input_changed(self, event: Input.Changed) -> None:
         """フィルタ入力が変更されたときの処理"""
-        if event.input.id == "file-filter":
+        if event.input.id == "file-filter" and event.value == event.input.value:
             self.filter_query = event.value
             self._apply_filter()
             # 入力内容に応じて表示/非表示を更新
             self._update_filter_visibility()
 
-    @staticmethod
-    def _is_changed_file(file_info: dict) -> bool:
-        """ファイルが変更状態かどうかを判定"""
-        if file_info.get("changed", False):
-            return True
-        if file_info.get("local_only", False):
-            return True
-        if not file_info.get("local_exists", True):
-            return True
-        return False
-
-    def _apply_filter(self) -> None:
-        """フィルタを適用してリストを更新（変更フィルタ + ファジー検索）"""
-        # 表示対象が変わるため拡大シーケンスは仕切り直し
+    def _apply_filter(
+        self, *, focus_name: str | None = None, saved: ListPosition | None = None
+    ) -> None:
+        """Filter by state and search query, retaining underlying selection indices."""
         self._reset_expand_sequence()
-        # Step 1: 変更フィルタ適用
-        if self.show_changed_only:
-            base_files = [f for f in self.files if self._is_changed_file(f)]
-        else:
-            base_files = self.files.copy()
+        base_files = [
+            f
+            for f in self.files
+            if self.state_filter.matches(f, changed_only=self.show_changed_only)
+        ]
 
         # Step 2: ファジー検索フィルタ適用
         if not self.filter_query:
@@ -489,67 +498,87 @@ class FileList(Vertical):
             self.filtered_files = [f[1] for f in filtered]
 
         # ListViewを更新
-        self._update_list_view()
+        self._update_list_view(focus_name, saved)
 
         # ヘッダーを更新
         self._update_header()
 
-    def _update_list_view(self) -> None:
-        """フィルタ結果に基づいてListViewを更新"""
+    def _update_list_view(
+        self, focus_name: str | None = None, saved: ListPosition | None = None
+    ) -> None:
+        """Rebuild visible rows and restore focus after the list has mounted."""
+        current = self.get_current_file()
+        if current and focus_name is None:
+            focus_name = current["name"]
+        self._list_generation += 1
         self.list_view.clear()
+        groups: dict[str, list[dict]] = {}
+        for file in self.filtered_files:
+            target = file.get("target", "other") if self.show_dividers else ""
+            groups.setdefault(target, []).append(file)
 
-        if self.show_dividers:
-            # targetごとにグループ化
-            files_by_target = {}
-            for file_info in self.filtered_files:
-                target = file_info.get("target", "other")
-                if target not in files_by_target:
-                    files_by_target[target] = []
-                files_by_target[target].append(file_info)
+        items: list[ListItem] = []
+        for target in sorted(groups, key=lambda x: (x == "other", x)):
+            files = groups[target]
+            if self.show_dividers:
+                items.append(DividerListItem(target, len(files)))
+            for file in files:
+                original = self._index_by_id[id(file)]
+                items.append(
+                    FileListItem(file, original, original in self.selected_files)
+                )
+            if self.show_dividers:
+                items.append(SpacerListItem())
+        if items:
+            self.list_view.extend(items)
+        self.call_after_refresh(
+            self._restore_cursor, self._list_generation, focus_name, saved
+        )
 
-            # targetをソートして表示（"other"は最後に）
-            sorted_targets = sorted(
-                files_by_target.keys(), key=lambda x: (x == "other", x)
+    def _visible_rows(self) -> list[dict | None]:
+        """Map rendered list indices to files, keeping dividers as empty rows."""
+        return [
+            item.file_info if isinstance(item, FileListItem) else None
+            for item in self.list_view.children
+        ]
+
+    def _restore_cursor(
+        self, generation: int, name: str | None, saved: ListPosition | None
+    ) -> None:
+        """Ignore pending callbacks from older search results."""
+        if generation != self._list_generation:
+            return
+        rows = self._visible_rows()
+        index = preferred_row(rows, name, saved)
+        if index is None:
+            self.post_message(FileSelected({}, -1))
+            return
+        self.list_view.index = index
+        file = rows[index]
+        if saved and file and saved.name == file["name"]:
+            self.list_view.scroll_to(
+                y=max(0, saved.scroll_y + index - saved.row),
+                animate=False,
+                immediate=True,
             )
 
-            for target in sorted_targets:
-                target_files = files_by_target[target]
-                # dividerを追加
-                divider = DividerListItem(target, len(target_files))
-                self.list_view.append(divider)
+    def action_cycle_status(self) -> None:
+        """Advance to the next status while retaining the search and changed filter."""
+        self.state_filter = self.state_filter.next_filter()
+        self._apply_filter()
 
-                # targetに属するファイルを追加
-                for file_info in target_files:
-                    original_index = self._index_by_id[id(file_info)]
-                    is_selected = original_index in self.selected_files
-                    item = FileListItem(file_info, original_index, is_selected)
-                    self.list_view.append(item)
-                    self.call_after_refresh(
-                        lambda i=item: (
-                            i.update_display() if hasattr(i, "update_display") else None
-                        )
-                    )
-
-                # グループ末尾に空白行を追加
-                spacer = SpacerListItem()
-                self.list_view.append(spacer)
-        else:
-            # 通常表示（dividerなし）
-            for file_info in self.filtered_files:
-                # 元のインデックスを保持（選択状態の管理のため）
-                original_index = self._index_by_id[id(file_info)]
-                is_selected = original_index in self.selected_files
-                item = FileListItem(file_info, original_index, is_selected)
-                self.list_view.append(item)
-                # アイテムがマウントされた後に表示を更新
-                self.call_after_refresh(
-                    lambda i=item: (
-                        i.update_display() if hasattr(i, "update_display") else None
-                    )
-                )
+    def action_jump_changed(self, step: int) -> None:
+        """Jump to a changed file within the visible, possibly grouped rows."""
+        index = changed_row(self._visible_rows(), self.list_view.index, step)
+        if index is None:
+            self.app.notify("No changed files in this view")
+            return
+        self.list_view.index = index
 
     def on_list_view_highlighted(self, event: ListView.Highlighted) -> None:
         """ファイル選択時の処理"""
+        if event.item is not self.list_view.highlighted_child:
+            return
         # 全ての項目からハイライトクラスを削除
         for item in self.list_view.children:
             if isinstance(item, FileListItem):
@@ -794,7 +823,9 @@ class FileList(Vertical):
             # divider/spacer行はindexを持たないためファイル扱いしない
             original_index = getattr(self.list_view.highlighted_child, "index", None)
             if original_index is not None and 0 <= original_index < len(self.files):
-                return self.files[original_index]
+                file = self.files[original_index]
+                if self.list_view.highlighted_child.file_info is file:
+                    return file
         return None
 
     def action_focus_filter(self) -> None:

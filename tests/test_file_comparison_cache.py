@@ -36,3 +36,13 @@ def test_hash_cache_reuses_value_for_same_file_state(tmp_path: Path):
     assert hash_first is not None
     assert hash_first == hash_second
     assert len(manager._hash_cache) == 1
+
+
+def test_equal_timestamps_do_not_hide_different_content(tmp_path: Path) -> None:
+    """The time tolerance applies only to direction, not content equality."""
+    local, backup = tmp_path / "local", tmp_path / "backup"
+    local.write_text("one")
+    backup.write_text("two")
+    result = FileComparisonManager().analyze_file_relationship(local, backup, 12, 12)
+    assert result.changed
+    assert result.change_type is None

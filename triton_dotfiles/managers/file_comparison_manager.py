@@ -410,8 +410,7 @@ class FileComparisonManager:
         if result.changed and result.local_mtime and result.backup_mtime:
             result.time_diff = result.local_mtime - result.backup_mtime
 
-            if abs(result.time_diff) < 2:  # 2秒以内は同期済み
-                result.changed = False  # ハッシュが違っても時間が同じなら同期済み扱い
+            if abs(result.time_diff) < 2:  # 内容差は保持し、更新順だけを不明とする
                 result.change_type = None
             elif result.time_diff > 0:  # ローカルが新しい
                 result.change_type = "ahead"

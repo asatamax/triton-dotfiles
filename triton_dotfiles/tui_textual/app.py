@@ -131,6 +131,8 @@ class TritonTUIApp(App):
         Binding("b", "toggle_backup", "Backup View", show=False),
         Binding("l", "toggle_local", "Local", show=False),
         Binding("d", "toggle_diff", "Diff"),
+        Binding("[", "jump_hunk(-1)", "Previous hunk", show=False),
+        Binding("]", "jump_hunk(1)", "Next hunk", show=False),
         Binding("i", "toggle_info", "Info", show=False),
         Binding("s", "toggle_split", "Split", show=False),
         Binding("w", "toggle_wrap", "Wrap", show=False),
@@ -271,6 +273,9 @@ class TritonTUIApp(App):
         key_line("/", "Filter files")
         key_line("-", "Group files by target")
         key_line(".", "Show changed files only")
+        key_line("f", "Cycle status filter (combines with / and .)")
+        key_line("{ / }", "Previous / next changed file")
+        key_line("[ / ]", "Previous / next change in Diff")
 
         section("View Modes")
         key_line("b", "Backup view")
@@ -316,6 +321,10 @@ class TritonTUIApp(App):
         """マシン選択ダイアログを開く"""
         main_screen = self.query_one(MainScreen)
         self.run_worker(main_screen.show_machine_select_dialog())
+
+    def action_jump_hunk(self, direction: int) -> None:
+        """Navigate changes within the active Diff preview."""
+        self.query_one(MainScreen).content_viewer.jump_hunk(direction)
 
     def action_toggle_diff(self) -> None:
         """差分表示モードに切り替え"""

@@ -4,6 +4,7 @@ Content viewer widget for the Textual TUI
 
 from textual.widgets import Static, TabbedContent, TabPane, TextArea
 from textual.containers import ScrollableContainer, Vertical, Horizontal
+from textual.content import Content
 from textual.message import Message
 from textual.reactive import reactive
 from textual.app import ComposeResult
@@ -11,6 +12,8 @@ from rich.syntax import Syntax
 from rich.text import Text
 from typing import Dict, Optional
 
+from ..view_preference import read_mode, remember_mode
+from ..diff_navigation import hunk_positions, next_hunk
 from ..constants import (
     MAX_PREVIEW_LINES,
     MAX_DIFF_LINES,
@@ -181,10 +184,12 @@ class ContentViewer(Vertical):
         self._tabbed_content: Optional[TabbedContent] = None
         self.word_wrap: bool = True
         self._split_sync_guard: bool = False
+        self._diff_text: Text | None = None
+        self._last_hunk: tuple[int, int] | None = None
 
     def compose(self) -> ComposeResult:
         """タブ構成の定義"""
-        with TabbedContent(initial="backup", id="main-tabs"):
+        with TabbedContent(initial=read_mode(), id="main-tabs"):
             with TabPane("Backup", id="backup"):
                 yield ScrollableContainer(
                     Static("Select a file to view backup content", id="backup-display"),
@@ -361,7 +366,9 @@ class ContentViewer(Vertical):
         マシン切替やデータ再読み込みでハイライトが外れた際に、
         切替前のファイル内容・差分が残骸として表示され続けるのを防ぐ。
         """
+        self.select_mode = False
         self.current_file = None
+        self._diff_text = None
         placeholders = {
             "#backup-display": "Select a file to view backup content",
             "#local-display": "Select a file to view local content",
@@ -382,6 +389,7 @@ class ContentViewer(Vertical):
         if self.select_mode:
             self.select_mode = False
 
+        self._diff_text = None
         self.current_file = file_info
         self.current_machine = machine_id
 
@@ -444,6 +452,7 @@ class ContentViewer(Vertical):
         self, event: TabbedContent.TabActivated
     ) -> None:
         """タブがアクティブになった時の処理"""
+        remember_mode(event.tabbed_content.active)
         # Select mode is scoped to a single tab view; reset on tab switch.
         if self.select_mode:
             self.select_mode = False
@@ -454,6 +463,8 @@ class ContentViewer(Vertical):
 
     def _show_diff(self, file_info: Dict, machine_id: str):
         """差分表示"""
+        self._diff_text = None
+        self._last_hunk = None
         try:
             diff_data = self.file_adapter.get_file_diff(machine_id, file_info)
             content_widget = self.query_one("#diff-display", Static)
@@ -480,9 +491,43 @@ class ContentViewer(Vertical):
                     )
 
             content_widget.update(content)
+            self._diff_text = content
 
         except Exception as e:
             self._show_error_in_tab("diff", f"Error loading diff: {str(e)}")
+
+    def jump_hunk(self, direction: int) -> None:
+        """Jump by one hunk in the displayed diff, wrapping at either end."""
+        if self.select_mode:
+            self.app.notify("Exit select mode to navigate changes")
+            return
+        if self.query_one("#main-tabs", TabbedContent).active != "diff":
+            self.app.notify("Open Diff (d) to navigate changes")
+            return
+
+        display = self.query_one("#diff-display", Static)
+        container = self.query_one("#diff-container", ScrollableContainer)
+        width = max(1, display.content_size.width)
+
+        def height(block: str) -> int:
+            if not self.word_wrap:
+                return block.count("\n") + 1
+            return Content(block).get_height(display.styles, width)
+
+        text = self._diff_text
+        positions = hunk_positions(text.plain, height) if text else []
+        if not text or not positions:
+            self.app.notify("No changes in this preview")
+            return
+
+        rows = [row + display.styles.padding.top for row, _, _ in positions]
+        index = next_hunk(rows, direction, round(container.scroll_y), self._last_hunk)
+        _, start, end = positions[index]
+        highlighted = text.copy()
+        highlighted.stylize("reverse bold", start, end)
+        display.update(highlighted, layout=False)
+        container.scroll_to(x=0, y=rows[index], animate=False, immediate=True)
+        self._last_hunk = (index, round(container.scroll_y))
 
     def _show_backup(self, file_info: Dict, machine_id: str):
         """バックアップファイル内容表示"""
