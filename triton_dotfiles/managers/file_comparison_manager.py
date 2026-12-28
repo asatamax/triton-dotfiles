@@ -479,7 +479,7 @@ class FileComparisonManager:
                 data = self.encryption_manager.decrypt_file_content(str(path))
             else:
                 data = path.read_bytes()
-            return data.decode("utf-8", errors="replace").splitlines()
+            return data.decode("utf-8", errors="backslashreplace").splitlines(keepends=True)
 
         try:
             backup_lines = (
@@ -515,6 +515,23 @@ class FileComparisonManager:
             )
         )
 
+        rendered = []
+        for line in diff_lines:
+            if line.endswith("\r\n") and has_local and has_backup:
+                rendered.append(line[:-2] + " [CRLF]")
+            elif line.endswith("\r") and has_local and has_backup:
+                rendered.append(line[:-1] + " [CR]")
+            else:
+                rendered.append(line.rstrip("\r\n"))
+            if (
+                has_local
+                and has_backup
+                and len(rendered) > 2
+                and line.startswith(("+", "-"))
+                and not line.endswith(("\r", "\n"))
+            ):
+                rendered.append("\\ No newline at end of file")
+        diff_lines = rendered
         if not diff_lines and has_local != has_backup:
             diff_lines = [f"--- {source}", f"+++ {destination}", "(empty file)"]
 

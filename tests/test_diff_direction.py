@@ -128,3 +128,10 @@ def test_missing_empty_and_identical_files(tmp_path: Path) -> None:
     assert result["has_changes"] and "empty" in result["diff_lines"][-1]
     (tmp_path / "backup").touch()
     assert not _preview(tmp_path)["has_changes"]
+
+
+def test_diff_shows_line_ending_changes(tmp_path: Path) -> None:
+    """Line endings that would be overwritten are visible in Diff."""
+    lines = _generate(tmp_path, "text\n", "text")
+    assert lines[-3:] == ["-text", "+text", "\\ No newline at end of file"]
+    assert "-text [CRLF]" in _generate(tmp_path, "text\r\n", "text\n")
