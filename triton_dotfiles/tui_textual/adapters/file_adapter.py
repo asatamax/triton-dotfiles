@@ -446,30 +446,13 @@ class TUIFileAdapter:
                 "encrypted": file_info["encrypted"],
             }
 
-            if not backup_file_path or not os.path.exists(backup_file_path):
-                return {
-                    "diff_lines": ["Backup file not found"],
-                    "has_changes": True,
-                    "line_count": 1,
-                    **base,
-                }
-
-            if not os.path.exists(local_file_path):
-                return {
-                    "diff_lines": ["Local file does not exist"],
-                    "has_changes": True,
-                    "line_count": 1,
-                    **base,
-                    "local_exists": False,
-                }
-
             diff = self.file_comparison_manager.generate_local_backup_diff(
                 Path(local_file_path),
-                Path(backup_file_path),
+                Path(backup_file_path) if backup_file_path else None,
                 file_info["encrypted"],
                 file_info["name"],
             )
-            return {**diff, **base}
+            return {**base, **diff}
 
         except Exception as e:
             return {

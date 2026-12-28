@@ -423,16 +423,16 @@ class FileComparisonManager:
     def generate_local_backup_diff(
         self,
         local_path: Path,
-        backup_path: Path,
+        backup_path: Path | None,
         encrypted: bool,
         display_name: str,
-    ) -> Dict[str, any]:
+    ) -> dict[str, object]:
         """ローカルとバックアップの内容差分（unified diff）を生成する。
 
         local→backup方向で生成し、「このバックアップをrestoreしたら
         ローカルに何が起きるか」を表す（restoreで増える行が「+」、
         消える行が「-」）。マシン選択に依存せず常に同じ意味論。
-        暗号化ファイルは復号して比較する。
+        片側だけの場合は空の状態からの追加として表示する。暗号化バックアップは復号する。
 
         Args:
             local_path: ローカルファイルのパス
@@ -441,11 +441,12 @@ class FileComparisonManager:
             display_name: diffヘッダーに表示するファイル名
 
         Returns:
-            diff_lines / has_changes / line_count / error（エラー時のみ）
+            diff_lines / has_changes / line_count / local_exists（成功時） / error（エラー時のみ）
         """
         import difflib
+        import stat
 
-        def _error(message: str) -> Dict[str, any]:
+        def _error(message: str) -> dict[str, object]:
             return {
                 "diff_lines": [message],
                 "has_changes": True,
@@ -453,47 +454,77 @@ class FileComparisonManager:
                 "error": message,
             }
 
-        # バックアップ側の内容を取得（暗号化ファイルは復号）
-        if encrypted:
+        def _present(path: Path | None) -> bool:
+            if path is None:
+                return False
             try:
-                if not self.encryption_manager:
-                    raise RuntimeError("Encryption manager not available")
-                backup_content = self.encryption_manager.decrypt_file_content(
-                    str(backup_path)
-                )
-                backup_lines = backup_content.decode(
-                    "utf-8", errors="replace"
-                ).splitlines()
-            except Exception as e:
-                return _error(f"Error decrypting backup file: {str(e)}")
-        else:
-            try:
-                with open(backup_path, "r", encoding="utf-8", errors="replace") as f:
-                    backup_lines = f.read().splitlines()
-            except Exception as e:
-                return _error(f"Error reading backup file: {str(e)}")
+                mode = path.stat().st_mode
+            except FileNotFoundError:
+                return False
+            if not stat.S_ISREG(mode):
+                raise OSError(f"Not a regular file: {path}")
+            return True
 
         try:
-            with open(local_path, "r", encoding="utf-8", errors="replace") as f:
-                local_lines = f.read().splitlines()
-        except Exception as e:
-            return _error(f"Error reading local file: {str(e)}")
+            has_local = _present(local_path)
+            has_backup = _present(backup_path)
+        except OSError as exc:
+            return _error(f"Error checking files: {exc}")
+        if not has_local and not has_backup:
+            return _error("Neither local nor backup file exists")
+
+        def _read(path: Path, *, decrypt: bool = False) -> list[str]:
+            if decrypt:
+                if not self.encryption_manager:
+                    raise RuntimeError("Encryption manager not available")
+                data = self.encryption_manager.decrypt_file_content(str(path))
+            else:
+                data = path.read_bytes()
+            return data.decode("utf-8", errors="replace").splitlines()
+
+        try:
+            backup_lines = (
+                _read(backup_path, decrypt=encrypted)
+                if has_backup and backup_path is not None
+                else []
+            )
+        except Exception as exc:
+            action = "decrypting" if encrypted else "reading"
+            return _error(f"Error {action} backup file: {exc}")
+
+        try:
+            local_lines = _read(local_path) if has_local else []
+        except OSError as exc:
+            return _error(f"Error reading local file: {exc}")
+
+        source = f"local/{display_name} (current)"
+        destination = f"backup/{display_name} (after restore)"
+        if not (has_local and has_backup):
+            side = "local" if has_local else "backup"
+            source = "/dev/null"
+            destination = f"{side}/{display_name} ({side} only)"
+            if has_local:
+                local_lines, backup_lines = [], local_lines
 
         diff_lines = list(
             difflib.unified_diff(
                 local_lines,
                 backup_lines,
-                fromfile=f"local/{display_name} (current)",
-                tofile=f"backup/{display_name} (after restore)",
+                fromfile=source,
+                tofile=destination,
                 lineterm="",
             )
         )
+
+        if not diff_lines and has_local != has_backup:
+            diff_lines = [f"--- {source}", f"+++ {destination}", "(empty file)"]
 
         has_changes = len(diff_lines) > 0
         return {
             "diff_lines": diff_lines if has_changes else ["No differences found"],
             "has_changes": has_changes,
             "line_count": len(diff_lines),
+            "local_exists": has_local,
         }
 
     def get_cache_stats(self) -> Dict[str, int]:

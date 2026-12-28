@@ -455,31 +455,11 @@ class ContentViewer(Vertical):
     def _show_diff(self, file_info: Dict, machine_id: str):
         """差分表示"""
         try:
-            # ローカル専用ファイルの場合は特別な処理
-            if file_info.get("local_only", False):
-                content_widget = self.query_one("#diff-display", Static)
-                content = Text()
-                content.append("🆕 Local-only file\n\n", style="cyan bold")
-                content.append(
-                    "This file exists only on your local machine.\n", style="white"
-                )
-                content.append("Use 'Backup' to add it to the repository.", style="dim")
-                content_widget.update(content)
-                return
-
             diff_data = self.file_adapter.get_file_diff(machine_id, file_info)
             content_widget = self.query_one("#diff-display", Static)
 
             if not diff_data.get("has_changes", False):
-                if not diff_data.get("local_exists", True):
-                    # 優しい警告表示
-                    content = Text()
-                    content.append("Local file does not exist\n\n", style="yellow")
-                    content.append(
-                        "Use 'Restore' (r) to restore from backup", style="dim"
-                    )
-                else:
-                    content = Text("No differences found", style="green")
+                content = Text("No differences found", style="green")
             else:
                 # 差分を表示
                 diff_lines = diff_data.get("diff_lines", [])

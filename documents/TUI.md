@@ -112,10 +112,15 @@ triton archive clean --keep 5    # Keep only latest 5 archives
 |-----|------|-------------|
 | `b` / `1` | Backup | Repository file content |
 | `l` / `2` | Local | Local file content |
-| `d` / `3` | Diff | Unified diff showing what restore would change locally (`+` added, `-` removed) |
+| `d` / `3` | Diff | Restore diff when both copies exist. Local-only and backup-only files show every content line as `+` |
 | `i` / `4` | Info | File details and sync status |
 | `s` / `5` | Split | Side-by-side comparison |
 | `w` | - | Toggle word wrap (horizontal scroll when off) |
+
+The Diff tab labels one-sided previews as `local only` or `backup only`.
+An empty file appears as `(empty file)`. When both copies exist, `+` marks lines
+a restore would add and `-` marks lines it would remove. The preview displays
+up to 1,000 diff lines, including headers.
 
 ### Actions
 
