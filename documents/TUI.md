@@ -164,7 +164,9 @@ Identical and unavailable files are skipped.
 `B` previews the local machine's full configured backup, regardless of the
 machine displayed or the checked files. The report includes stale copies to
 remove. Both previews start with Close focused. Press `r` to apply changes
-or Esc to cancel. The preview is a snapshot. Backup scans again at execution.
+or Esc to cancel. Confirmation checks file metadata against the preview. If a file changes,
+preview again. Backup scans again and skips unreviewed new paths. Protected
+local paths, including the configured encryption key, cannot be restored here.
 
 ### VSCode Integration
 

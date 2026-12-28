@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from colorama import Fore, Style
 from ...managers.editor_manager import EditorManager
+from ...managers.preview_state import PreviewState
 from ...managers.machine_copies import FileCopy, machine_copies
 from ...managers.restore_preview import (
     RestorePreview,
@@ -780,8 +781,12 @@ class TUIFileAdapter:
             }
 
     def backup_files_to_repository(
-        self, machine_name: str = None, dry_run: bool = False
-    ):
+        self,
+        machine_name: str | None = None,
+        dry_run: bool = False,
+        *,
+        preview_state: PreviewState | None = None,
+    ) -> dict:
         """現在のマシンのファイルをバックアップ"""
         try:
             # マシン名が指定されていない場合は設定から取得
@@ -790,7 +795,13 @@ class TUIFileAdapter:
 
             # backup_filesのprint出力はTextualのstdoutキャプチャに吸収される。
             # 表示には構造化されたresultのみを使用する（スレッド安全・重複表示防止）
-            result = self.file_manager.backup_files(machine_name, dry_run=dry_run)
+            if dry_run:
+                preview_state = PreviewState()
+            elif preview_state is None:
+                raise ValueError("Preview the backup before confirming.")
+            result = self.file_manager.backup_files(
+                machine_name, dry_run=dry_run, preview_state=preview_state
+            )
 
             # 結果を統合
             success_count = len(result.get("copied", []))
@@ -852,6 +863,7 @@ class TUIFileAdapter:
 
             return {
                 "success": error_count == 0,
+                "preview_state": preview_state,
                 "status": status,
                 "message": message,
                 "details": "\n".join(details) if details else "",

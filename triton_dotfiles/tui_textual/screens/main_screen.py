@@ -981,7 +981,9 @@ class MainScreen(Static):
             await self._perform_git_commit_push(dry_run=True)
         # choice == "close" の場合は何もしない
 
-    async def _perform_backup(self, dry_run: bool = False):
+    async def _perform_backup(
+        self, dry_run: bool = False, *, preview_state=None
+    ) -> None:
         """実際のバックアップを実行"""
         # プログレスダイアログを表示
         operation = "Backup preview" if dry_run else "Backup"
@@ -996,7 +998,9 @@ class MainScreen(Static):
         try:
             # バックアップを実行（同期I/Oを別スレッドで実行）
             result = await asyncio.to_thread(
-                self.file_adapter.backup_files_to_repository, dry_run=dry_run
+                self.file_adapter.backup_files_to_repository,
+                dry_run=dry_run,
+                preview_state=preview_state,
             )
 
             # プログレスダイアログを閉じる
@@ -1025,7 +1029,14 @@ class MainScreen(Static):
 
             report = self._build_backup_report(result, dry_run)
             if dry_run:
-                self.app.push_screen(report, self._handle_backup_dry_run_continuation)
+
+                async def confirm(choice: str) -> None:
+                    if choice == "run":
+                        await self._perform_backup(
+                            preview_state=result["preview_state"]
+                        )
+
+                self.app.push_screen(report, confirm)
             else:
                 self.app.push_screen(report, self._handle_commit_continuation_choice)
 
@@ -1105,11 +1116,6 @@ class MainScreen(Static):
             actions=[("Commit & Push", "commit"), ("Dry Run", "dry")],
             focus_action=True,
         )
-
-    async def _handle_backup_dry_run_continuation(self, choice: str) -> None:
-        """Backup dry-runレポートからのcallback処理"""
-        if choice == "run":
-            await self._perform_backup(dry_run=False)
 
     async def git_commit_push_repository(self):
         """現在のマシンの変更をgit commit & pushする"""

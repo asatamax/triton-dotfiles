@@ -28,6 +28,7 @@ ARCHIVE_OUTSIDE_HOME_DIR = "_root"
 # 注意: config.yml は意図的に保護対象外（ユーザーがバックアップしたい場合があるため）
 
 # 暗号化モジュール、Gitマネージャー、ファイル比較マネージャーのインポート
+from .preview_state import PreviewState
 from .restore_preview import restore_pair
 from ..utils import (
     ARCHIVE_TIMESTAMP_FORMAT,
@@ -870,9 +871,16 @@ class FileManager:
         return None
 
     def backup_files(
-        self, machine_name: str, dry_run: bool = False, verbose: bool = False
+        self,
+        machine_name: str,
+        dry_run: bool = False,
+        verbose: bool = False,
+        *,
+        preview_state: PreviewState | None = None,
     ) -> Dict[str, List[str]]:
-        """ファイルをバックアップ"""
+        """Back up files, optionally capturing or checking a browser preview."""
+        if preview_state is not None and not dry_run:
+            preview_state.verify_all()
         # Restore後の誤判定を防ぐため、比較キャッシュを毎回リセットする
         self.file_comparison_manager.clear_caches()
 
@@ -986,6 +994,17 @@ class FileManager:
                         results,
                     )
                     continue
+
+                if preview_state is not None:
+                    paths = (source_file, dest_file, stale_file)
+                    if dry_run:
+                        preview_state.capture(*paths)
+                    else:
+                        try:
+                            preview_state.verify(*paths)
+                        except (OSError, ValueError) as exc:
+                            results["errors"].append(str(exc))
+                            continue
 
                 if stale_file.exists():
                     stale_relative = stale_file.relative_to(backup_dir)
@@ -1314,7 +1333,7 @@ class FileManager:
         matching_files = []
         for pattern in file_patterns:
             if exact:
-                source, _ = restore_pair(backup_dir, pattern)
+                source, _ = restore_pair(self, backup_dir, pattern)
                 matching_files.append((source, source.relative_to(backup_dir)))
                 continue
             # パターンを正規化（先頭の./や/を除去）

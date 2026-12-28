@@ -7,13 +7,14 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .preview_state import PreviewState
 from ..utils import destination_violation, is_within_directory
 
 if TYPE_CHECKING:
     from .file_manager import FileManager
 
 
-def restore_pair(root: Path, name: str) -> tuple[Path, Path]:
+def restore_pair(file_manager: FileManager, root: Path, name: str) -> tuple[Path, Path]:
     """Validate a literal repository path and return its source and home destination."""
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts or not relative.name:
@@ -28,6 +29,8 @@ def restore_pair(root: Path, name: str) -> tuple[Path, Path]:
         local, Path.home()
     ):
         raise ValueError("Unsafe local destination")
+    if file_manager.is_system_protected_path(local):
+        raise ValueError("Protected local destination")
     return source, local
 
 
@@ -39,7 +42,9 @@ def exact_backup_path(
         raise ValueError("No backup")
     root = file_manager.get_backup_dir(machine_id)
     relative = Path(file_info["backup_path"]).relative_to(root)
-    _, local = restore_pair(root, str(relative))
+    source, local = restore_pair(file_manager, root, str(relative))
+    if "restore_state" in file_info:
+        file_info["restore_state"].verify(source, local)
     if local != Path.home() / file_info["name"]:
         raise ValueError("Backup does not match the selected file")
     return str(relative)
@@ -83,6 +88,9 @@ def build_restore_preview(
             exact_backup_path(file_manager, machine_id, info)
             source = Path(info["backup_path"])
             local = Path.home() / name
+            snapshot = PreviewState()
+            snapshot.capture(source, local)
+            pending = dict(info, restore_state=snapshot)
             if source.suffix == ".enc":
                 if not file_manager.encryption_manager:
                     raise ValueError("No decryption key")
@@ -107,7 +115,7 @@ def build_restore_preview(
             newer = metadata and metadata.st_mtime_ns > source.stat().st_mtime_ns
             counts = _line_counts(current, content)
             if metadata:
-                preview.overwrite.append(info)
+                preview.overwrite.append(pending)
                 warning = "  ! Local is newer" if newer else ""
                 preview.changes.append(
                     (
@@ -117,7 +125,7 @@ def build_restore_preview(
                     )
                 )
             else:
-                preview.create.append(info)
+                preview.create.append(pending)
                 preview.changes.append(("+", f"{name}  {counts}", "green"))
         except (OSError, ValueError) as exc:
             preview.unavailable.append(f"{name}  ({exc})")
